@@ -1206,8 +1206,59 @@
     // ============================================================
     // ★モンスター敵キャラクター（強化版）★
     // ============================================================
+    // ============================================================
+    // ★ビースト造形ヘルパー（動物モチーフ・リアル感）★
+    // ============================================================
+    
+    // 半径方向ノイズ変形（有機的な不規則表面）
+    function beastifyGeometry(geo, amp = 0.5) {
+      const positions = geo.attributes.position;
+      for (let i = 0; i < positions.count; i++) {
+        const px = positions.getX(i), py = positions.getY(i), pz = positions.getZ(i);
+        const n1 = Math.sin(px * 2.5 + pz * 1.7) * Math.cos(py * 2.0) * 0.1;
+        const n2 = Math.sin(px * 5.0 - py * 3.0) * Math.cos(pz * 4.0) * 0.05;
+        const n3 = Math.sin(px * 10.0 + pz * 8.0) * Math.cos(py * 9.0) * 0.02;
+        const displacement = (n1 + n2 + n3) * amp;
+        const length = Math.sqrt(px*px + py*py + pz*pz);
+        if (length > 0) {
+          positions.setXYZ(i,
+            px + (px/length) * displacement,
+            py + (py/length) * displacement,
+            pz + (pz/length) * displacement
+          );
+        }
+      }
+      geo.computeVertexNormals();
+      return geo;
+    }
+    
+    // ★逆光色（countershading）: 背面暗→腹面明＋斑模様ノイズ★
+    // 自然界の動物の定番パターン。頂点カラーで実現（素材色は白×vertexColors）
+    function applyCountershading(mesh, topHex, bottomHex, mottleAmp = 0.12) {
+      const geo = mesh.geometry;
+      const posAttr = geo.attributes.position;
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox;
+      const minY = bb.min.y, spanY = Math.max(0.001, bb.max.y - minY);
+      const topC = new THREE.Color(topHex);
+      const botC = new THREE.Color(bottomHex);
+      const c = new THREE.Color();
+      const colors = [];
+      for (let i = 0; i < posAttr.count; i++) {
+        const x = posAttr.getX(i), y = posAttr.getY(i), z = posAttr.getZ(i);
+        const t = THREE.MathUtils.clamp((y - minY) / spanY, 0, 1);
+        c.copy(botC).lerp(topC, t * t); // 2次イーズ: 腹面色が支配的
+        const n = Math.sin(x * 23.1 + z * 17.7) * Math.cos(y * 19.3 - x * 11.1);
+        c.multiplyScalar(1 + n * mottleAmp); // 斑模様
+        colors.push(c.r, c.g, c.b);
+      }
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      return mesh;
+    }
+
     class MonsterEnemy {
       constructor(pos, type='basic') {
+        this.type = type;
         this.health = type==='basic' ? 50 : 100;
         this.maxHealth = this.health;
         this.speed = type==='basic' ? 3 : 5;
@@ -1216,153 +1267,291 @@
         this.attackRange = 3;
         
         const group = new THREE.Group();
+        const isBasic = (type === 'basic');
         
-        // 胴体（不規則な形状）- 岩と同様に半径方向に変形
-        const bodyGeo = new THREE.IcosahedronGeometry(0.5, 4);
-        const positions = bodyGeo.attributes.position;
-        for (let i = 0; i < positions.count; i++) {
-          const px = positions.getX(i), py = positions.getY(i), pz = positions.getZ(i);
-          
-          // 3層のノイズを合成（岩と同様）
-          const n1 = Math.sin(px * 2.5 + pz * 1.7) * Math.cos(py * 2.0) * 0.1;
-          const n2 = Math.sin(px * 5.0 - py * 3.0) * Math.cos(pz * 4.0) * 0.05;
-          const n3 = Math.sin(px * 10.0 + pz * 8.0) * Math.cos(py * 9.0) * 0.02;
-          
-          // 半径方向に変形（岩と同様）
-          const displacement = (n1 + n2 + n3) * 0.5;
-          const length = Math.sqrt(px*px + py*py + pz*pz);
-          if (length > 0) {
-            positions.setXYZ(i, 
-              px + (px/length) * displacement,
-              py + (py/length) * displacement * 0.7, // Y軸は少し潰す
-              pz + (pz/length) * displacement
-            );
-          }
+        // ★タイプ別カラー: 基本=赤狼ビースト、エリート=紫ラプター★
+        const furTop    = isBasic ? 0x7a2e1f : 0x45265c;  // 背面（暗）
+        const furBottom = isBasic ? 0xc98d5e : 0x9a7bb8;  // 腹面（明）
+        const furMid    = isBasic ? 0x9c3a28 : 0x6d4189;  // 四肢など
+        
+        // 素材: 胴体・頭頂はvertexColors（逆光色）、四肢は無地
+        this.bodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.85, metalness: 0.05 });
+        this.baseEmissiveHex = isBasic ? 0x000000 : 0x3a1d52;
+        if (!isBasic) {
+          this.bodyMat.emissive.setHex(this.baseEmissiveHex);
+          this.bodyMat.emissiveIntensity = 0.7; // ★エリートは微紫発光★
         }
-        bodyGeo.computeVertexNormals();
+        const limbMat = new THREE.MeshStandardMaterial({ color: furMid, roughness: 0.9 });
+        const accentMat = new THREE.MeshStandardMaterial({ color: isBasic ? 0x8B4513 : 0x2b1b3d, roughness: 0.6 });
+        const clawMat = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.4, metalness: 0.5 });
+        const toothMat = new THREE.MeshStandardMaterial({ color: 0xf0ead8, roughness: 0.35 });
+        const eyeColor = isBasic ? 0xffaa22 : 0x22ffee; // ★アンバー vs シアン発光★
         
-        const color = type==='basic' ? 0xe74c3c : 0x9b59b6;
-        // ★エリートは微紫の発光で差別化★
-        const bodyMat = new THREE.MeshStandardMaterial({ 
-          color, 
-          roughness: 0.8, 
-          metalness: 0.2,
-          emissive: type === 'basic' ? 0x000000 : 0x4a2360,
-          emissiveIntensity: 0.8
-        });
-        const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
-        bodyMesh.position.y = 1.2;
-        bodyMesh.castShadow = true;
-        group.add(bodyMesh);
-        
-        // ★角: 基本型=2本、エリート=王冠3本（中央が最大）★
-        const hornMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0x8B4513 : 0x2b1b3d, roughness: 0.6 });
-        if (type === 'basic') {
+        // ★頭部ビルダー（頭蓋＋吻＋鼻＋下顎＋歯＋目＋耳/冠角）★
+        const buildHead = (scale, withCrownHorns) => {
+          const headGroup = new THREE.Group();
+          
+          // 頭蓋（ノイズ変形＋逆光色）
+          const skullGeo = beastifyGeometry(new THREE.SphereGeometry(0.19 * scale, 16, 14), 0.3);
+          const skull = new THREE.Mesh(skullGeo, this.bodyMat);
+          applyCountershading(skull, furTop, furBottom, 0.1);
+          skull.scale.set(1, 0.95, 1.12);
+          skull.castShadow = true;
+          headGroup.add(skull);
+          
+          // 吻（先細り円柱・前方+Zへ）
+          const snoutMat = new THREE.MeshStandardMaterial({ color: furTop, roughness: 0.85 });
+          const snoutGeo = new THREE.CylinderGeometry(0.06 * scale, 0.12 * scale, 0.3 * scale, 8);
+          snoutGeo.rotateX(Math.PI / 2);
+          const snout = new THREE.Mesh(snoutGeo, snoutMat);
+          snout.position.set(0, -0.05 * scale, 0.26 * scale);
+          headGroup.add(snout);
+          
+          // 鼻先
+          const nose = new THREE.Mesh(new THREE.SphereGeometry(0.045 * scale, 8, 8), 
+            new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.3 }));
+          nose.position.set(0, -0.02 * scale, 0.42 * scale);
+          headGroup.add(nose);
+          
+          // 下顎（わずかに開いた状態）
+          const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.13 * scale, 0.06 * scale, 0.24 * scale), snoutMat);
+          jaw.position.set(0, -0.14 * scale, 0.22 * scale);
+          jaw.rotation.x = 0.15;
+          headGroup.add(jaw);
+          
+          // 歯（上顎から下向き小牙×2）
           for (let side of [-1, 1]) {
-            const hornGeo = new THREE.ConeGeometry(0.09, 0.45, 8);
-            const horn = new THREE.Mesh(hornGeo, hornMat);
-            horn.position.set(side * 0.22, 1.78, -0.05);
-            horn.rotation.z = side * 0.35;
-            horn.castShadow = true;
-            group.add(horn);
+            const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.02 * scale, 0.06 * scale, 5), toothMat);
+            tooth.position.set(side * 0.055 * scale, -0.11 * scale, 0.33 * scale);
+            tooth.rotation.x = Math.PI;
+            headGroup.add(tooth);
           }
+          
+          // ★目（発光・横位置）★
+          const eyeMat = new THREE.MeshBasicMaterial({ color: eyeColor });
+          for (let side of [-1, 1]) {
+            const eye = new THREE.Mesh(new THREE.SphereGeometry(0.05 * scale, 10, 8), eyeMat);
+            eye.position.set(side * 0.12 * scale, 0.05 * scale, 0.13 * scale);
+            headGroup.add(eye);
+          }
+          
+          if (!withCrownHorns) {
+            // ★耳（上向き・やや外反）★
+            for (let side of [-1, 1]) {
+              const ear = new THREE.Mesh(new THREE.ConeGeometry(0.055 * scale, 0.2 * scale, 6), accentMat);
+              ear.position.set(side * 0.1 * scale, 0.22 * scale, -0.03 * scale);
+              ear.rotation.z = side * 0.25;
+              ear.rotation.x = -0.2;
+              headGroup.add(ear);
+            }
+          } else {
+            // ★冠角×3（エリート・中央が最大）★
+            for (let k = -1; k <= 1; k++) {
+              const horn = new THREE.Mesh(new THREE.ConeGeometry(0.07 * scale, (k === 0 ? 0.42 : 0.3) * scale, 8), accentMat);
+              horn.position.set(k * 0.16 * scale, (k === 0 ? 0.3 : 0.22) * scale, -0.04 * scale);
+              horn.rotation.z = k * 0.3;
+              horn.castShadow = true;
+              headGroup.add(horn);
+            }
+          }
+          
+          return headGroup;
+        };
+        
+        // ★尾ビルダー（セグメント連鎖・鞭打ちアニメ用ピボット配列を返す）★
+        const buildTail = (segCount, segLen, baseR, y, z) => {
+          const root = new THREE.Group();
+          root.position.set(0, y, z);
+          group.add(root);
+          const segments = [];
+          let parent = null;
+          for (let i = 0; i < segCount; i++) {
+            const pivot = new THREE.Group();
+            if (i > 0) pivot.position.z = -segLen; // 前セグメントの末端が関節
+            (parent || root).add(pivot);
+            const r1 = baseR * (1 - i / segCount);
+            const r2 = Math.max(0.015, baseR * (1 - (i + 1) / segCount));
+            const segGeo = new THREE.CylinderGeometry(r2, r1, segLen, 7);
+            segGeo.rotateX(Math.PI / 2); // Z軸方向（後方へ）
+            const segMesh = new THREE.Mesh(segGeo, limbMat);
+            segMesh.position.z = -segLen / 2;
+            pivot.add(segMesh);
+            segments.push(pivot);
+            parent = pivot;
+          }
+          return segments;
+        };
+        
+        if (isBasic) {
+          // ========================================================
+          // ★基本型: 四足歩行ウルフビースト★
+          // ========================================================
+          
+          // 胴体（Z軸方向に細長いcapsule・逆光色）
+          const torsoGeo = new THREE.CapsuleGeometry(0.26, 0.5, 8, 14);
+          torsoGeo.rotateX(Math.PI / 2); // Z軸沿いに横たわめる
+          beastifyGeometry(torsoGeo, 0.35);
+          const torso = new THREE.Mesh(torsoGeo, this.bodyMat);
+          applyCountershading(torso, furTop, furBottom);
+          torso.position.set(0, 0.72, -0.05);
+          torso.castShadow = true;
+          group.add(torso); // ★children[0]＝胴体（takeDamage互換）★
+          
+          // 肩の峰（狼らしいシルエット）
+          const humpGeo = beastifyGeometry(new THREE.SphereGeometry(0.22, 12, 10), 0.3);
+          const hump = new THREE.Mesh(humpGeo, this.bodyMat);
+          applyCountershading(hump, furTop, furBottom * 0.9, 0.1);
+          hump.position.set(0, 0.86, 0.2);
+          group.add(hump);
+          
+          // 首（胴体前→頭へのブリッジ）
+          const neckGeo = new THREE.CapsuleGeometry(0.11, 0.2, 6, 10);
+          const neck = new THREE.Mesh(neckGeo, limbMat);
+          neck.position.set(0, 0.84, 0.42);
+          neck.rotation.x = -0.7; // 前下方へ
+          group.add(neck);
+          
+          // 頭
+          const headGroup = buildHead(1.0, false);
+          headGroup.position.set(0, 0.95, 0.62);
+          group.add(headGroup);
+          this.headGroup = headGroup;
+          
+          // ★4本の脚（前2＋後2・対角ゲート歩行用）★
+          this.legs = [];
+          const legPositions = [
+            { x: -0.16, z: 0.3,  phase: 0 },        // 前左
+            { x: 0.16,  z: 0.3,  phase: Math.PI },  // 前右
+            { x: -0.17, z: -0.35, phase: Math.PI }, // 後左
+            { x: 0.17,  z: -0.35, phase: 0 }        // 後右（対角同期）
+          ];
+          for (const lp of legPositions) {
+            const pivot = new THREE.Group();
+            pivot.position.set(lp.x, 0.6, lp.z);
+            group.add(pivot);
+            
+            const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.28, 6, 10), limbMat);
+            upper.position.y = -0.17;
+            upper.castShadow = true;
+            pivot.add(upper);
+            
+            const lower = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.24, 6, 10), limbMat);
+            lower.position.set(0, -0.43, 0.02);
+            pivot.add(lower);
+            
+            // 足先＋つまみ爪×2
+            const paw = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.07, 0.19), clawMat);
+            paw.position.set(0, -0.6, 0.04);
+            pivot.add(paw);
+            for (let t of [-1, 1]) {
+              const toeClaw = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.08, 5), clawMat);
+              toeClaw.position.set(t * 0.035, -0.61, 0.16);
+              toeClaw.rotation.x = Math.PI / 2 + 0.3; // 前下向き
+              pivot.add(toeClaw);
+            }
+            
+            this.legs.push({ pivot, phase: lp.phase });
+          }
+          
+          // 尾（3セグメント）
+          this.tailSegments = buildTail(3, 0.18, 0.07, 0.8, -0.5);
+          
         } else {
-          for (let k = -1; k <= 1; k++) {
-            const hornGeo = new THREE.ConeGeometry(0.1, k === 0 ? 0.6 : 0.45, 8);
-            const horn = new THREE.Mesh(hornGeo, hornMat);
-            horn.position.set(k * 0.24, k === 0 ? 1.92 : 1.76, -0.06);
-            horn.rotation.z = k * 0.35;
-            horn.castShadow = true;
-            group.add(horn);
+          // ========================================================
+          // ★エリート型: 二足歩行ラプタービースト★
+          // ========================================================
+          
+          // 胴体（前傾した縦長capsule・逆光色）
+          const torsoGeo = beastifyGeometry(new THREE.CapsuleGeometry(0.3, 0.5, 8, 14), 0.3);
+          const torso = new THREE.Mesh(torsoGeo, this.bodyMat);
+          applyCountershading(torso, furTop, furBottom);
+          torso.position.set(0, 1.25, 0);
+          torso.rotation.x = -0.2; // ★前傾（肉食恐竜的姿勢）★
+          torso.castShadow = true;
+          group.add(torso); // children[0]＝胴体
+          
+          // 首（前上方へ）
+          const neckGeo = new THREE.CapsuleGeometry(0.1, 0.28, 6, 10);
+          const neck = new THREE.Mesh(neckGeo, limbMat);
+          neck.position.set(0, 1.6, 0.14);
+          neck.rotation.x = 0.55;
+          group.add(neck);
+          
+          // 頭（冠角付き・大柄）
+          const headGroup = buildHead(1.15, true);
+          headGroup.position.set(0, 1.82, 0.34);
+          group.add(headGroup);
+          this.headGroup = headGroup;
+          
+          // ★腕＋爪（肩から下・やや前）★
+          this.enemyArms = [];
+          for (let side of [-1, 1]) {
+            const armPivot = new THREE.Group();
+            armPivot.position.set(side * 0.38, 1.42, 0.06);
+            const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.38, 6, 10), limbMat);
+            upperArm.position.y = -0.22;
+            upperArm.castShadow = true;
+            armPivot.add(upperArm);
+            const claw = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.2, 6), clawMat);
+            claw.position.y = -0.5;
+            claw.rotation.x = Math.PI; // 下向き
+            armPivot.add(claw);
+            armPivot.rotation.x = 0.3;
+            group.add(armPivot);
+            this.enemyArms.push(armPivot);
           }
-        }
-        
-        // ★眉隆起（怒りの表情 — 内側が下がる）★
-        const browGeo = new THREE.BoxGeometry(0.46, 0.09, 0.14);
-        const browMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0x8e2f22 : 0x5e3a78, roughness: 0.7 });
-        for (let side of [-1, 1]) {
-          const brow = new THREE.Mesh(browGeo, browMat);
-          brow.position.set(side * 0.14, 1.56, 0.32);
-          brow.rotation.z = side * -0.35;
-          group.add(brow);
-        }
-        
-        // ★目（拡大＋タイプ別アイカラー）★
-        const eyeGeo = new THREE.SphereGeometry(0.09, 10, 8);
-        const eyeMat = new THREE.MeshBasicMaterial({ color: type === 'basic' ? 0xff3311 : 0x22ffee });
-        for (let side of [-1, 1]) {
-          const eye = new THREE.Mesh(eyeGeo, eyeMat);
-          eye.position.set(side * 0.15, 1.42, 0.38);
-          group.add(eye);
-        }
-        
-        // ★肩のスパイク（威圧的なシルエット）★
-        const spikeMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0xa83a2c : 0x7d4a9e, roughness: 0.6 });
-        for (let side of [-1, 1]) {
-          for (let k = 0; k < 2; k++) {
-            const spikeGeo = new THREE.ConeGeometry(0.06, type === 'basic' ? 0.28 : 0.38, 6);
-            const spike = new THREE.Mesh(spikeGeo, spikeMat);
-            spike.position.set(side * (0.4 + k * 0.12), 1.45 - k * 0.25, -0.1 - k * 0.15);
-            spike.rotation.z = side * (-0.9 - k * 0.3);
-            spike.rotation.x = -0.3;
-            group.add(spike);
+          
+          // ★digitigrade脚（逆関節: 大腿前斜め→脛後斜め→足）★
+          this.legPivots = [];
+          for (let side of [-1, 1]) {
+            const hipPivot = new THREE.Group();
+            hipPivot.position.set(side * 0.2, 0.98, -0.05);
+            group.add(hipPivot);
+            
+            // 大腿（前下方へ傾く）
+            const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.36, 6, 10), limbMat);
+            thigh.position.set(0, -0.24, 0.09);
+            thigh.rotation.x = 0.45;
+            thigh.castShadow = true;
+            hipPivot.add(thigh);
+            
+            // 脛（膝から後下方へ）
+            const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.4, 6, 10), limbMat);
+            shin.position.set(0, -0.6, -0.09);
+            shin.rotation.x = -0.5;
+            hipPivot.add(shin);
+            
+            // 足＋つま先爪×3
+            const foot = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.28), clawMat);
+            foot.position.set(0, -0.9, 0.03);
+            hipPivot.add(foot);
+            for (let t = -1; t <= 1; t++) {
+              const toeClaw = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.1, 5), clawMat);
+              toeClaw.position.set(t * 0.05, -0.91, 0.2);
+              toeClaw.rotation.x = Math.PI / 2 + 0.3;
+              hipPivot.add(toeClaw);
+            }
+            
+            this.legPivots.push(hipPivot);
           }
+          
+          // 尾（4セグメント・長め）
+          this.tailSegments = buildTail(4, 0.22, 0.09, 1.15, -0.3);
         }
         
-        // ★腕＋爪★
-        const enemyArmMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0xc0392b : 0x8e44ad, roughness: 0.75 });
-        this.enemyArms = [];
-        for (let side of [-1, 1]) {
-          const armPivot = new THREE.Group();
-          armPivot.position.set(side * 0.42, 1.35, 0.05);
-          const upperArmGeo = new THREE.CapsuleGeometry(0.07, 0.35, 6, 10);
-          const upperArm = new THREE.Mesh(upperArmGeo, enemyArmMat);
-          upperArm.position.y = -0.2;
-          upperArm.castShadow = true;
-          armPivot.add(upperArm);
-          const clawGeo = new THREE.ConeGeometry(0.06, 0.18, 6);
-          const clawMat = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.4, metalness: 0.5 });
-          const claw = new THREE.Mesh(clawGeo, clawMat);
-          claw.position.y = -0.48;
-          claw.rotation.x = Math.PI; // 下向き
-          armPivot.add(claw);
-          armPivot.rotation.x = 0.3; // やや前
-          group.add(armPivot);
-          this.enemyArms.push(armPivot);
-        }
-        
-        // ★脚＋足（地面に接地）★
-        const enemyLegMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0x96281b : 0x6c3483, roughness: 0.8 });
-        this.legPivots = [];
-        for (let side of [-1, 1]) {
-          const legPivot = new THREE.Group();
-          legPivot.position.set(side * 0.2, 0.75, 0);
-          const enemyLegGeo = new THREE.CapsuleGeometry(0.09, 0.42, 6, 10);
-          const enemyLegMesh = new THREE.Mesh(enemyLegGeo, enemyLegMat);
-          enemyLegMesh.position.y = -0.3;
-          enemyLegMesh.castShadow = true;
-          legPivot.add(enemyLegMesh);
-          const footGeo = new THREE.BoxGeometry(0.16, 0.1, 0.3);
-          const footMat = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.7 });
-          const foot = new THREE.Mesh(footGeo, footMat);
-          foot.position.set(0, -0.68, 0.06);
-          legPivot.add(foot);
-          group.add(legPivot);
-          this.legPivots.push(legPivot);
-        }
-        
-        // ★HPバー（暗背景＋左端锚定フィル）★
+        // ★HPバー（暗背景＋左端锚定フィル・タイプ別高さ）★
+        const hpBarY = isBasic ? 1.6 : 2.7;
         const hpBgGeo = new THREE.PlaneGeometry(1.06, 0.17);
         const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x1a1a1a, side: THREE.DoubleSide });
         this.hpBarBg = new THREE.Mesh(hpBgGeo, hpBgMat);
-        this.hpBarBg.position.set(0, 2.5, -0.01);
+        this.hpBarBg.position.set(0, hpBarY, -0.01);
         group.add(this.hpBarBg);
         
         const hpBarGeo = new THREE.PlaneGeometry(1, 0.12);
         hpBarGeo.translate(0.5, 0, 0); // 左端を基準にスケール
         const hpBarMat = new THREE.MeshBasicMaterial({ color: 0x00ff00, side: THREE.DoubleSide });
         this.hpBar = new THREE.Mesh(hpBarGeo, hpBarMat);
-        this.hpBar.position.set(-0.5, 2.5, 0);
+        this.hpBar.position.set(-0.5, hpBarY, 0);
         group.add(this.hpBar);
         
         group.position.copy(pos);
@@ -1370,6 +1559,7 @@
         this.mesh = group;
         this.state = 'patrol';
         this.attackCooldown = 0;
+        this.walkPhase = 0;
         
         // ★衝突判定用★
         this.collisionRadius = 0.6;
@@ -1388,25 +1578,6 @@
       
       update(delta) {
         this.attackCooldown -= delta;
-
-        // ★地形追従（傾斜での浮き・沈み解消）★
-        this.mesh.position.y = getTerrainHeight(this.mesh.position.x, this.mesh.position.z);
-        
-        // ★脚の歩行アニメーション（チェイス時スイング、停止時は減衰）★
-        if (this.legPivots) {
-          const moving = (this.state === 'chase');
-          this.walkPhase = (this.walkPhase || 0) + delta * (moving ? 10 : 0);
-          const swing = moving ? Math.sin(this.walkPhase) * 0.55 : 0;
-          this.legPivots[0].rotation.x += (swing - this.legPivots[0].rotation.x) * 0.3;
-          this.legPivots[1].rotation.x += (-swing - this.legPivots[1].rotation.x) * 0.3;
-        }
-        
-        // ★腕のスイング（脚と逆位相・微動）★
-        if (this.enemyArms) {
-          const armSwing = (this.state === 'chase') ? Math.sin(this.walkPhase || 0) * 0.3 : 0;
-          this.enemyArms[0].rotation.x += ((0.3 + armSwing) - this.enemyArms[0].rotation.x) * 0.25;
-          this.enemyArms[1].rotation.x += ((0.3 - armSwing) - this.enemyArms[1].rotation.x) * 0.25;
-        }
         const d = this.mesh.position.distanceTo(playerGroup.position);
         
         if (this.hpBar) {
@@ -1456,15 +1627,48 @@
           }
         }
         
-        // 地形追従
+        // ★歩行アニメーション★
+        const moving = (this.state === 'chase');
+        this.walkPhase += delta * (moving ? 9 : 0);
+        
+        if (this.legs) {
+          // 四足: 対角ゲート（FL+RR同期、FR+RL逆位相）
+          for (const leg of this.legs) {
+            const target = moving ? Math.sin(this.walkPhase + leg.phase) * 0.5 : 0;
+            leg.pivot.rotation.x += (target - leg.pivot.rotation.x) * 0.3;
+          }
+        } else if (this.legPivots) {
+          // 二足: 脚スイング
+          this.legPivots[0].rotation.x += ((moving ? Math.sin(this.walkPhase) * 0.5 : 0) - this.legPivots[0].rotation.x) * 0.3;
+          this.legPivots[1].rotation.x += ((moving ? -Math.sin(this.walkPhase) * 0.5 : 0) - this.legPivots[1].rotation.x) * 0.3;
+        }
+        
+        // ★腕スイング（エリート・脚と逆位相）★
+        if (this.enemyArms) {
+          const armSwing = moving ? Math.sin(this.walkPhase) * 0.3 : 0;
+          this.enemyArms[0].rotation.x += ((0.3 + armSwing) - this.enemyArms[0].rotation.x) * 0.25;
+          this.enemyArms[1].rotation.x += ((0.3 - armSwing) - this.enemyArms[1].rotation.x) * 0.25;
+        }
+        
+        // ★尾の鞭打ち（位相遅れの波・移動中は大きく）★
+        if (this.tailSegments) {
+          const t = performance.now() * 0.003;
+          const amp = moving ? 1.6 : 1.0;
+          for (let i = 0; i < this.tailSegments.length; i++) {
+            this.tailSegments[i].rotation.y = Math.sin(t - i * 0.7) * (0.08 + i * 0.05) * amp;
+          }
+        }
+        
+        // ★地形追従（足元を地面に一致）★
         const terrainY = getTerrainHeight(this.mesh.position.x, this.mesh.position.z);
-        this.mesh.position.y = terrainY + 0.2;
+        this.mesh.position.y = terrainY;
       }
       
       takeDamage(amount) {
         this.health -= amount;
-        this.mesh.children[0].material.emissive.setHex(0xffffff);
-        setTimeout(() => this.mesh.children[0].material.emissive.setHex(0x000000), 100);
+        // ★ヒットフラッシュ: bodyMat直接＋タイプ別ベース発光色へ復元★
+        this.bodyMat.emissive.setHex(0xffffff);
+        setTimeout(() => this.bodyMat.emissive.setHex(this.baseEmissiveHex), 100);
         
         // ★ダメージを受けたら敵が気づく（patrol→chase）★
         if (this.state === 'patrol') {
@@ -1481,6 +1685,7 @@
         }
       }
     }
+
 
     // ============================================================
     // カメラ更新（リコイル回転付き）
@@ -1863,7 +2068,7 @@
       
       if (intersects.length > 0 && intersects[0].distance < 100) {
         const hitObject = intersects[0].object;
-        let enemy = STATE.enemies.find(e => e.mesh === hitObject || e.mesh.children.includes(hitObject));
+        let enemy = STATE.enemies.find(e => { let o = hitObject; while (o) { if (o === e.mesh) return true; o = o.parent; } return false; }); // ★祖先を辿って所有敵を特定（深い階層のメッシュにも対応）★
         if (enemy) {
           enemy.takeDamage(25);
           createHitEffect(intersects[0].point);
