@@ -731,13 +731,47 @@
     // ★草の風アニメーション用uniform（ゲームループで毎フレーム更新）★
     const grassWindUniform = { value: 0 };
 
-    function createGrassField() {
-      const count = 3000;
-      const grassGeo = new THREE.PlaneGeometry(0.15, 0.6);
-      grassGeo.translate(0, 0.3, 0);
+    // ★草の茂みジオメトリ: 先細りブレード2枚を直交配置（どの角度からでも立体に見える）★
+    function createGrassTuftGeometry() {
+      const pos = [];
       
+      // 1本のブレード: 根元が太く先端へ先細り、+Z 方向へわずかに湾曲
+      const addBlade = (rotY) => {
+        const rows = [
+          { y: 0.00, w: 0.10, bend: 0.00 },
+          { y: 0.24, w: 0.07, bend: 0.02 },
+          { y: 0.45, w: 0.04, bend: 0.06 },
+          { y: 0.62, w: 0.00, bend: 0.12 }
+        ];
+        const c = Math.cos(rotY), s = Math.sin(rotY);
+        // 行ごとに左右の頂点を作る（local X幅＋Z湾曲を rotY で回転）
+        const verts = rows.map((r) => {
+          const mk = (x) => [ x * c + r.bend * s, r.y, -x * s + r.bend * c ];
+          return { L: mk(-r.w / 2), R: mk(r.w / 2) };
+        });
+        for (let i = 0; i < rows.length - 1; i++) {
+          const a = verts[i], b = verts[i + 1];
+          pos.push(...a.L, ...a.R, ...b.R); // 三角形1
+          pos.push(...a.L, ...b.R, ...b.L); // 三角形2
+        }
+      };
+      
+      addBlade(0);              // ブレード1（X方向幅）
+      addBlade(Math.PI / 2);    // ブレード2（Z方向幅・直交クロス）
+      
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    function createGrassField() {
+      const count = 5000; // ★密度アップ★
+      const grassGeo = createGrassTuftGeometry();
+      
+      // ★素材色は白 — 実際の色はインスタンスカラーが持つ（乗算で暗くなる問題を解消）★
       const grassMat = new THREE.MeshStandardMaterial({ 
-        color: 0x4a7c59, roughness: 0.8, side: THREE.DoubleSide 
+        color: 0xffffff, roughness: 0.85, side: THREE.DoubleSide 
       });
       
       // ★風の揺れアニメーション（頂点シェーダー注入、モバイルでも軽量）★
@@ -750,31 +784,43 @@
            vec3 gInstPos = instanceMatrix[3].xyz;
            float gPhase = gInstPos.x * 0.45 + gInstPos.z * 0.32;
            float gSway = sin(uGrassTime * 1.8 + gPhase) * 0.6 + sin(uGrassTime * 3.1 + gPhase * 1.7) * 0.25;
-           transformed.x += gSway * 0.14 * max(transformed.y, 0.0);
-           transformed.z += gSway * 0.09 * max(transformed.y, 0.0);`
+           transformed.x += gSway * 0.12 * max(transformed.y, 0.0);
+           transformed.z += gSway * 0.08 * max(transformed.y, 0.0);`
         );
       };
-
+      
       const instancedMesh = new THREE.InstancedMesh(grassGeo, grassMat, count);
       const matrix = new THREE.Matrix4();
+      const pos3 = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const scl = new THREE.Vector3();
+      const euler = new THREE.Euler();
       const grassColorTmp = new THREE.Color();
       let idx = 0;
       
       for (let i = 0; i < count && idx < count; i++) {
-        const x = (Math.random() - 0.5) * TERRAIN_SIZE * 0.8;
-        const z = (Math.random() - 0.5) * TERRAIN_SIZE * 0.8;
+        const x = (Math.random() - 0.5) * TERRAIN_SIZE * 0.85;
+        const z = (Math.random() - 0.5) * TERRAIN_SIZE * 0.85;
         const y = getTerrainHeight(x, z);
         
-        if (y > 1.5) continue; // 高い場所はスキップ
+        if (y > 1.5 || y < -0.2) continue; // 高い場所と水下はスキップ
         
-        const rot = new THREE.Euler(0, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.3);
-        matrix.makeRotationFromEuler(rot);
-        matrix.setPosition(x, y, z); // ★バグ修正: makeRotationFromEulerが平行移動を消すため setPosition を後に★
-        instancedMesh.setMatrixAt(idx++, matrix);
-
-        // ★1枚ごとに色調を微妙に変えて単調な緑の一面を排除★
-        grassColorTmp.setHSL(0.30 + (Math.random() - 0.5) * 0.08, 0.30 + Math.random() * 0.25, 0.72 + (Math.random() - 0.5) * 0.24, THREE.SRGBColorSpace);
-        instancedMesh.setColorAt(idx - 1, grassColorTmp);
+        euler.set((Math.random() - 0.5) * 0.25, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.25);
+        quat.setFromEuler(euler);
+        pos3.set(x, y - 0.02, z); // ★根元を少し沈めて浮き見えを防止★
+        const s = 0.7 + Math.random() * 0.8;              // ★サイズ変化★
+        scl.set(s, s * (0.85 + Math.random() * 0.4), s); // 高さも独立に変化
+        matrix.compose(pos3, quat, scl);
+        instancedMesh.setMatrixAt(idx, matrix);
+        
+        // ★1枚ごとに色調: 緑基調＋約12%は枯れ黄緑のバリエーション★
+        if (Math.random() < 0.12) {
+          grassColorTmp.setHSL(0.16 + Math.random() * 0.05, 0.45 + Math.random() * 0.2, 0.42 + Math.random() * 0.12, THREE.SRGBColorSpace);
+        } else {
+          grassColorTmp.setHSL(0.27 + (Math.random() - 0.5) * 0.06, 0.5 + Math.random() * 0.25, 0.34 + Math.random() * 0.18, THREE.SRGBColorSpace);
+        }
+        instancedMesh.setColorAt(idx, grassColorTmp);
+        idx++;
       }
       
       instancedMesh.count = idx;
