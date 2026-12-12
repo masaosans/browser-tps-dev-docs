@@ -118,8 +118,43 @@
     renderer.shadowMap.type = isMobile ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x87CEEB);
-    scene.fog = new THREE.FogExp2(0x87CEEB, 0.008); // より自然なフォグ
+    scene.background = new THREE.Color(0xcfe2ef); // ★地平線色（フォグ・ドームと統一）★
+    scene.fog = new THREE.FogExp2(0xcfe2ef, 0.008); // ★空の地平線と一致させシームレスに★
+
+    // ★空のグラデーションドーム（天頂→地平線の自然な勾配＋太陽グロー）★
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(400, 32, 20),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+        vertexShader: `
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          varying vec3 vDir;
+          void main() {
+            float h = clamp(vDir.y, -1.0, 1.0);
+            vec3 zenith  = vec3(0.16, 0.40, 0.70);     // 天頂の深青
+            vec3 horizon = vec3(0.812, 0.886, 0.937);  // 地平線（フォグ色と一致）
+            vec3 below   = vec3(0.60, 0.69, 0.76);     // 地平線下のかすみ
+            vec3 col = (h >= 0.0)
+              ? mix(horizon, zenith, pow(h, 0.55))
+              : mix(horizon, below, pow(-h, 0.6));
+            // ★太陽のグロー（方向性光源 position(30,50,20) と同一方向）★
+            float sd = max(dot(vDir, normalize(vec3(0.49, 0.81, 0.33))), 0.0);
+            col += vec3(1.0, 0.96, 0.86) * (pow(sd, 160.0) * 0.55 + pow(sd, 20.0) * 0.10);
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `
+      })
+    );
+    skyDome.renderOrder = -10;
+    scene.add(skyDome);
 
     const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 500);
 
@@ -163,6 +198,13 @@
       
       const positions = geo.attributes.position;
       const colors = [];
+
+      // ★バイオームカラー定義（滑らかブレンド用）★
+      const biomeWater = new THREE.Color(0x4682B4); // 水底の青
+      const biomeSand  = new THREE.Color(0xD2B48C); // 砂
+      const biomeGrass = new THREE.Color(0x4a7c59); // 草
+      const biomeRock  = new THREE.Color(0x8B4513); // 岩
+      const biomeSnow  = new THREE.Color(0xF2F5F7); // 雪
       
       for (let i = 0; i < positions.count; i++) {
         const x = positions.getX(i);
@@ -170,19 +212,19 @@
         const y = getTerrainHeight(x, z);
         positions.setY(i, y);
         
-        // Biome Coloring（高さベース）
-        let color;
-        if (y < -1.5) {
-          color = new THREE.Color(0x4682B4); // 水（青）
-        } else if (y < 0) {
-          color = new THREE.Color(0xD2B48C); // 砂（ベージュ）
-        } else if (y < 1.5) {
-          color = new THREE.Color(0x4a7c59); // 草（緑）
-        } else if (y < 3) {
-          color = new THREE.Color(0x8B4513); // 岩（茶）
-        } else {
-          color = new THREE.Color(0xFFFFFF); // 雪（白）
-        }
+        // ★バイオーム滑らかブレンド（ハードな境界線バンドを排除）★
+        const color = biomeWater.clone();
+        color.lerp(biomeSand,  THREE.MathUtils.smoothstep(y, -2.2, -0.8));
+        color.lerp(biomeGrass, THREE.MathUtils.smoothstep(y, -0.6,  0.6));
+        color.lerp(biomeRock,  THREE.MathUtils.smoothstep(y,  1.2,  2.4));
+        color.lerp(biomeSnow,  THREE.MathUtils.smoothstep(y,  2.8,  3.8));
+
+        // ★決定論的ノイズで平坦な面を崩す（微細Grain＋大きなPatch）★
+        const nHash = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+        const grainJitter = (nHash - Math.floor(nHash) - 0.5) * 0.13;
+        const macroPatch = Math.sin(x * 0.21 + 1.3) * Math.cos(z * 0.17 - 0.7) * 0.06;
+        color.multiplyScalar(1.0 + grainJitter + macroPatch);
+
         colors.push(color.r, color.g, color.b);
       }
       
@@ -686,6 +728,9 @@
     // ============================================================
     // ★草フィールド（InstancedMesh）★
     // ============================================================
+    // ★草の風アニメーション用uniform（ゲームループで毎フレーム更新）★
+    const grassWindUniform = { value: 0 };
+
     function createGrassField() {
       const count = 3000;
       const grassGeo = new THREE.PlaneGeometry(0.15, 0.6);
@@ -695,8 +740,24 @@
         color: 0x4a7c59, roughness: 0.8, side: THREE.DoubleSide 
       });
       
+      // ★風の揺れアニメーション（頂点シェーダー注入、モバイルでも軽量）★
+      grassMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uGrassTime = grassWindUniform;
+        shader.vertexShader = 'uniform float uGrassTime;\n' + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           vec3 gInstPos = instanceMatrix[3].xyz;
+           float gPhase = gInstPos.x * 0.45 + gInstPos.z * 0.32;
+           float gSway = sin(uGrassTime * 1.8 + gPhase) * 0.6 + sin(uGrassTime * 3.1 + gPhase * 1.7) * 0.25;
+           transformed.x += gSway * 0.14 * max(transformed.y, 0.0);
+           transformed.z += gSway * 0.09 * max(transformed.y, 0.0);`
+        );
+      };
+
       const instancedMesh = new THREE.InstancedMesh(grassGeo, grassMat, count);
       const matrix = new THREE.Matrix4();
+      const grassColorTmp = new THREE.Color();
       let idx = 0;
       
       for (let i = 0; i < count && idx < count; i++) {
@@ -706,13 +767,18 @@
         
         if (y > 1.5) continue; // 高い場所はスキップ
         
-        matrix.setPosition(x, y, z);
         const rot = new THREE.Euler(0, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.3);
         matrix.makeRotationFromEuler(rot);
+        matrix.setPosition(x, y, z); // ★バグ修正: makeRotationFromEulerが平行移動を消すため setPosition を後に★
         instancedMesh.setMatrixAt(idx++, matrix);
+
+        // ★1枚ごとに色調を微妙に変えて単調な緑の一面を排除★
+        grassColorTmp.setHSL(0.30 + (Math.random() - 0.5) * 0.08, 0.30 + Math.random() * 0.25, 0.72 + (Math.random() - 0.5) * 0.24, THREE.SRGBColorSpace);
+        instancedMesh.setColorAt(idx - 1, grassColorTmp);
       }
       
       instancedMesh.count = idx;
+      if (instancedMesh.instanceColor) instancedMesh.instanceColor.needsUpdate = true;
       scene.add(instancedMesh);
     }
 
@@ -822,6 +888,22 @@
       const door = new THREE.Mesh(doorGeo, doorMat);
       door.position.set(0, 1.25, 3.05);
       building.add(door);
+
+      // ★屋根（出し付きスラブ）— 上視点の輪郭を引き締める★
+      const roofGeo = new THREE.BoxGeometry(6.9, 0.45, 6.9);
+      const roofMat = new THREE.MeshStandardMaterial({ color: 0x9c4a3c, roughness: 0.85 });
+      const roof = new THREE.Mesh(roofGeo, roofMat);
+      roof.position.y = 8.2;
+      roof.castShadow = true;
+      building.add(roof);
+
+      // ★基礎スラブ（傾斜地との隙間を隠し、地面に根ざした印象に）★
+      const baseSlabGeo = new THREE.BoxGeometry(6.7, 0.9, 6.7);
+      const baseSlabMat = new THREE.MeshStandardMaterial({ color: 0x8a8a85, roughness: 0.95 });
+      const baseSlab = new THREE.Mesh(baseSlabGeo, baseSlabMat);
+      baseSlab.position.y = -0.2;
+      baseSlab.receiveShadow = true;
+      building.add(baseSlab);
       
       // ポイントライト（窓）
       const pointLight = new THREE.PointLight(0xffaa44, 0.8, 15);
@@ -1045,7 +1127,8 @@
         
         // 目（前面）
         const eyeGeo = new THREE.SphereGeometry(0.08, 6, 6);
-        const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+        // ★タイプ別アイカラー（基本=赤、エリート=シアン）で種別が一目で分かる★
+        const eyeMat = new THREE.MeshBasicMaterial({ color: type === 'basic' ? 0xff3311 : 0x22ffee });
         for (let side of [-1, 1]) {
           const eye = new THREE.Mesh(eyeGeo, eyeMat);
           eye.position.set(side * 0.15, 1.4, 0.35);
@@ -1839,6 +1922,9 @@
       if (!STATE.isPlaying || STATE.isGameOver) return;
       
       const delta = Math.min(clock.getDelta(), 0.1);
+
+      // ★草の風アニメーション時刻を更新★
+      grassWindUniform.value = performance.now() * 0.001;
       
       // ★カメラの真正面ベクトル（腕アニメーション用）★
       const camForward = new THREE.Vector3();
