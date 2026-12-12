@@ -947,32 +947,86 @@
     const RIGHT_ARM_BASE_Z = 0;
     
     // === 胴体（ヒップジョイント）===
-    const bodyGeo = new THREE.CapsuleGeometry(0.4, 1.2, 4, 8);
+    const bodyGeo = new THREE.CapsuleGeometry(0.4, 1.2, 8, 16); // ★セグメント増: 滑らかな曲面★
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0x2c3e50, roughness: 0.6, metalness: 0.3 });
     const body = new THREE.Mesh(bodyGeo, bodyMat);
     body.position.y = 1.2;
     body.castShadow = true;
     playerGroup.add(body);
+
+    // ★タクティカルベスト（胴体に重ねてレイヤリング感）★
+    const vestGeo = new THREE.CapsuleGeometry(0.43, 0.55, 8, 16);
+    const vestMat = new THREE.MeshStandardMaterial({ color: 0x22303f, roughness: 0.75 });
+    const vest = new THREE.Mesh(vestGeo, vestMat);
+    vest.position.y = 0.12; // 胴体基準: 胸の位置
+    vest.castShadow = true;
+    body.add(vest);
     
-    // === 頭（首ジョイント）===
-    const headGeo = new THREE.SphereGeometry(0.35, 8, 8);
-    const headMat = new THREE.MeshStandardMaterial({ color: 0x34495e, roughness: 0.4, metalness: 0.5 });
+    // ★胸の発光ストライプ（シアンアクセント）★
+    const stripeGeo = new THREE.BoxGeometry(0.34, 0.05, 0.06);
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0x18e0d0, emissive: 0x18e0d0, emissiveIntensity: 1.2 });
+    const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+    stripe.position.set(0, 0.28, 0.46); // ベスト表面に接してはみ出す
+    body.add(stripe);
+    
+    // ★ベルト★
+    const beltGeo = new THREE.CylinderGeometry(0.415, 0.415, 0.1, 20);
+    const beltMat = new THREE.MeshStandardMaterial({ color: 0x151d26, roughness: 0.6, metalness: 0.3 });
+    const belt = new THREE.Mesh(beltGeo, beltMat);
+    belt.position.y = -0.42; // 腰の位置（胴体基準）
+    body.add(belt);
+    
+    // === 頭アセンブリ（首＋頭＋ヘルメット＋発光バイザー）===
+    const headAssembly = new THREE.Group();
+    headAssembly.position.y = 2.1;
+    
+    // 首
+    const neckGeo = new THREE.CylinderGeometry(0.13, 0.15, 0.18, 12);
+    const neckMat = new THREE.MeshStandardMaterial({ color: 0x1a252f, roughness: 0.7 });
+    const neck = new THREE.Mesh(neckGeo, neckMat);
+    neck.position.y = -0.3;
+    headAssembly.add(neck);
+    
+    // 頭（高セグメントで滑らかに）
+    const headGeo = new THREE.SphereGeometry(0.32, 24, 18);
+    const headMat = new THREE.MeshStandardMaterial({ color: 0x3a4d61, roughness: 0.5, metalness: 0.3 });
     const head = new THREE.Mesh(headGeo, headMat);
-    head.position.y = 2.1;
     head.castShadow = true;
-    playerGroup.add(head);
+    headAssembly.add(head);
     
-    // ビザー（目）
-    const visorGeo = new THREE.BoxGeometry(0.5, 0.1, 0.15);
-    const visorMat = new THREE.MeshStandardMaterial({ color: 0x3498db, roughness: 0.2, metalness: 0.8 });
+    // ヘルメット（上半分キャップ）
+    const helmetGeo = new THREE.SphereGeometry(0.365, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    const helmetMat = new THREE.MeshStandardMaterial({ color: 0x2c3a49, roughness: 0.45, metalness: 0.4 });
+    const helmet = new THREE.Mesh(helmetGeo, helmetMat);
+    helmet.position.y = 0.01;
+    helmet.castShadow = true;
+    headAssembly.add(helmet);
+    
+    // ヘルメットサイドレール（ディテール）
+    for (const side of [-1, 1]) {
+      const railGeo = new THREE.BoxGeometry(0.05, 0.08, 0.3);
+      const railMat = new THREE.MeshStandardMaterial({ color: 0x1a252f, roughness: 0.6 });
+      const rail = new THREE.Mesh(railGeo, railMat);
+      rail.position.set(side * 0.34, 0.04, 0);
+      headAssembly.add(rail);
+    }
+    
+    // バイザー（発光シアン、ヘルメットのつばの下）
+    const visorGeo = new THREE.BoxGeometry(0.46, 0.1, 0.12);
+    const visorMat = new THREE.MeshStandardMaterial({ 
+      color: 0x3498db, roughness: 0.15, metalness: 0.6,
+      emissive: 0x2fd4e8, emissiveIntensity: 0.9 
+    });
     const visor = new THREE.Mesh(visorGeo, visorMat);
-    visor.position.set(0, 2.15, 0.25);
-    playerGroup.add(visor);
+    visor.position.set(0, -0.03, 0.28);
+    headAssembly.add(visor);
+    
+    playerGroup.add(headAssembly);
     
     // === 腕（肩ジョイント）===
     const rightArmPivot = new THREE.Group();
     rightArmPivot.position.set(-0.55, 1.6, 0);
-    const armGeo = new THREE.CapsuleGeometry(0.1, 0.6, 4, 8);
+    const armGeo = new THREE.CapsuleGeometry(0.1, 0.62, 8, 12);
     const armMat = new THREE.MeshStandardMaterial({ color: 0x2c3e50 });
     
     // 右腕（非武器側）
@@ -981,13 +1035,28 @@
     rightArm.castShadow = true;
     rightArmPivot.add(rightArm);
     playerGroup.add(rightArmPivot);
+
+    // ★肩パッド（身体に固定 — 腕回転に追従しない）★
+    const shoulderGeo = new THREE.SphereGeometry(0.16, 14, 12);
+    const shoulderMat = new THREE.MeshStandardMaterial({ color: 0x37495c, roughness: 0.55 });
+    const rShoulder = new THREE.Mesh(shoulderGeo, shoulderMat);
+    rShoulder.position.set(-0.52, 1.66, 0);
+    rShoulder.castShadow = true;
+    playerGroup.add(rShoulder);
+    
+    // ★右手（グローブ）★
+    const handGeo = new THREE.SphereGeometry(0.1, 10, 8);
+    const gloveMat = new THREE.MeshStandardMaterial({ color: 0x151d26, roughness: 0.8 });
+    const rHand = new THREE.Mesh(handGeo, gloveMat);
+    rHand.position.y = -0.64; // 腕の先端
+    rightArmPivot.add(rHand);
     
     // 左腕（武器を持つ側）
     const leftArmPivot = new THREE.Group();
     leftArmPivot.position.set(0.55, 1.6, 0);
     
     // ★左腕（CapsuleGeometry）- 下方向に伸びる
-    const leftArmGeo = new THREE.CapsuleGeometry(0.1, 0.6, 4, 8);
+    const leftArmGeo = new THREE.CapsuleGeometry(0.1, 0.62, 8, 12);
     const leftArmMat = new THREE.MeshStandardMaterial({ color: 0x2c3e50 });
     const leftArmMesh = new THREE.Mesh(leftArmGeo, leftArmMat);
     leftArmMesh.position.y = -0.3; // ピボットから下
@@ -1039,6 +1108,17 @@
     leftArmMesh.add(gunGroup);
     
     playerGroup.add(leftArmPivot);
+
+    // ★左肩パッド★
+    const lShoulder = new THREE.Mesh(shoulderGeo, shoulderMat);
+    lShoulder.position.set(0.52, 1.66, 0);
+    lShoulder.castShadow = true;
+    playerGroup.add(lShoulder);
+    
+    // ★左手（グローブ）— 銃グリップ把持位置★
+    const lHand = new THREE.Mesh(handGeo, gloveMat);
+    lHand.position.set(0.12, -0.15, 0.05); // gunGroupのグリップ中心に一致
+    leftArmMesh.add(lHand);
     
     // === 脚（腰ジョイント）===
     const leftLegPivot = new THREE.Group();
@@ -1051,6 +1131,14 @@
     leftLeg.position.y = -0.35;
     leftLeg.castShadow = true;
     leftLegPivot.add(leftLeg);
+
+    // ★ブーツ★
+    const bootGeo = new THREE.BoxGeometry(0.2, 0.14, 0.36);
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x121a22, roughness: 0.7 });
+    const leftBoot = new THREE.Mesh(bootGeo, bootMat);
+    leftBoot.position.set(0, -0.72, 0.06); // 脚の先端＋つま先前
+    leftBoot.castShadow = true;
+    leftLegPivot.add(leftBoot);
     playerGroup.add(leftLegPivot);
     
     // 右足
@@ -1060,6 +1148,11 @@
     rightLeg.position.y = -0.35;
     rightLeg.castShadow = true;
     rightLegPivot.add(rightLeg);
+
+    const rightBoot = new THREE.Mesh(bootGeo, bootMat);
+    rightBoot.position.set(0, -0.72, 0.06);
+    rightBoot.castShadow = true;
+    rightLegPivot.add(rightBoot);
     playerGroup.add(rightLegPivot);
     
     scene.add(playerGroup);
@@ -1103,43 +1196,127 @@
         bodyGeo.computeVertexNormals();
         
         const color = type==='basic' ? 0xe74c3c : 0x9b59b6;
+        // ★エリートは微紫の発光で差別化★
         const bodyMat = new THREE.MeshStandardMaterial({ 
           color, 
           roughness: 0.8, 
-          metalness: 0.2
+          metalness: 0.2,
+          emissive: type === 'basic' ? 0x000000 : 0x4a2360,
+          emissiveIntensity: 0.8
         });
         const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
         bodyMesh.position.y = 1.2;
         bodyMesh.castShadow = true;
         group.add(bodyMesh);
         
-        // 角（Horns）
+        // ★角: 基本型=2本、エリート=王冠3本（中央が最大）★
+        const hornMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0x8B4513 : 0x2b1b3d, roughness: 0.6 });
         if (type === 'basic') {
           for (let side of [-1, 1]) {
-            const hornGeo = new THREE.ConeGeometry(0.08, 0.4, 6);
-            const hornMat = new THREE.MeshStandardMaterial({ color: 0x8B4513 });
+            const hornGeo = new THREE.ConeGeometry(0.09, 0.45, 8);
             const horn = new THREE.Mesh(hornGeo, hornMat);
-            horn.position.set(side * 0.2, 1.9, -0.1);
-            horn.rotation.z = side * 0.3;
+            horn.position.set(side * 0.22, 1.78, -0.05);
+            horn.rotation.z = side * 0.35;
+            horn.castShadow = true;
+            group.add(horn);
+          }
+        } else {
+          for (let k = -1; k <= 1; k++) {
+            const hornGeo = new THREE.ConeGeometry(0.1, k === 0 ? 0.6 : 0.45, 8);
+            const horn = new THREE.Mesh(hornGeo, hornMat);
+            horn.position.set(k * 0.24, k === 0 ? 1.92 : 1.76, -0.06);
+            horn.rotation.z = k * 0.35;
+            horn.castShadow = true;
             group.add(horn);
           }
         }
         
-        // 目（前面）
-        const eyeGeo = new THREE.SphereGeometry(0.08, 6, 6);
-        // ★タイプ別アイカラー（基本=赤、エリート=シアン）で種別が一目で分かる★
+        // ★眉隆起（怒りの表情 — 内側が下がる）★
+        const browGeo = new THREE.BoxGeometry(0.46, 0.09, 0.14);
+        const browMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0x8e2f22 : 0x5e3a78, roughness: 0.7 });
+        for (let side of [-1, 1]) {
+          const brow = new THREE.Mesh(browGeo, browMat);
+          brow.position.set(side * 0.14, 1.56, 0.32);
+          brow.rotation.z = side * -0.35;
+          group.add(brow);
+        }
+        
+        // ★目（拡大＋タイプ別アイカラー）★
+        const eyeGeo = new THREE.SphereGeometry(0.09, 10, 8);
         const eyeMat = new THREE.MeshBasicMaterial({ color: type === 'basic' ? 0xff3311 : 0x22ffee });
         for (let side of [-1, 1]) {
           const eye = new THREE.Mesh(eyeGeo, eyeMat);
-          eye.position.set(side * 0.15, 1.4, 0.35);
+          eye.position.set(side * 0.15, 1.42, 0.38);
           group.add(eye);
         }
         
-        // HPバー
+        // ★肩のスパイク（威圧的なシルエット）★
+        const spikeMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0xa83a2c : 0x7d4a9e, roughness: 0.6 });
+        for (let side of [-1, 1]) {
+          for (let k = 0; k < 2; k++) {
+            const spikeGeo = new THREE.ConeGeometry(0.06, type === 'basic' ? 0.28 : 0.38, 6);
+            const spike = new THREE.Mesh(spikeGeo, spikeMat);
+            spike.position.set(side * (0.4 + k * 0.12), 1.45 - k * 0.25, -0.1 - k * 0.15);
+            spike.rotation.z = side * (-0.9 - k * 0.3);
+            spike.rotation.x = -0.3;
+            group.add(spike);
+          }
+        }
+        
+        // ★腕＋爪★
+        const enemyArmMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0xc0392b : 0x8e44ad, roughness: 0.75 });
+        this.enemyArms = [];
+        for (let side of [-1, 1]) {
+          const armPivot = new THREE.Group();
+          armPivot.position.set(side * 0.42, 1.35, 0.05);
+          const upperArmGeo = new THREE.CapsuleGeometry(0.07, 0.35, 6, 10);
+          const upperArm = new THREE.Mesh(upperArmGeo, enemyArmMat);
+          upperArm.position.y = -0.2;
+          upperArm.castShadow = true;
+          armPivot.add(upperArm);
+          const clawGeo = new THREE.ConeGeometry(0.06, 0.18, 6);
+          const clawMat = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.4, metalness: 0.5 });
+          const claw = new THREE.Mesh(clawGeo, clawMat);
+          claw.position.y = -0.48;
+          claw.rotation.x = Math.PI; // 下向き
+          armPivot.add(claw);
+          armPivot.rotation.x = 0.3; // やや前
+          group.add(armPivot);
+          this.enemyArms.push(armPivot);
+        }
+        
+        // ★脚＋足（地面に接地）★
+        const enemyLegMat = new THREE.MeshStandardMaterial({ color: type === 'basic' ? 0x96281b : 0x6c3483, roughness: 0.8 });
+        this.legPivots = [];
+        for (let side of [-1, 1]) {
+          const legPivot = new THREE.Group();
+          legPivot.position.set(side * 0.2, 0.75, 0);
+          const enemyLegGeo = new THREE.CapsuleGeometry(0.09, 0.42, 6, 10);
+          const enemyLegMesh = new THREE.Mesh(enemyLegGeo, enemyLegMat);
+          enemyLegMesh.position.y = -0.3;
+          enemyLegMesh.castShadow = true;
+          legPivot.add(enemyLegMesh);
+          const footGeo = new THREE.BoxGeometry(0.16, 0.1, 0.3);
+          const footMat = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.7 });
+          const foot = new THREE.Mesh(footGeo, footMat);
+          foot.position.set(0, -0.68, 0.06);
+          legPivot.add(foot);
+          group.add(legPivot);
+          this.legPivots.push(legPivot);
+        }
+        
+        // ★HPバー（暗背景＋左端锚定フィル）★
+        const hpBgGeo = new THREE.PlaneGeometry(1.06, 0.17);
+        const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x1a1a1a, side: THREE.DoubleSide });
+        this.hpBarBg = new THREE.Mesh(hpBgGeo, hpBgMat);
+        this.hpBarBg.position.set(0, 2.5, -0.01);
+        group.add(this.hpBarBg);
+        
         const hpBarGeo = new THREE.PlaneGeometry(1, 0.12);
+        hpBarGeo.translate(0.5, 0, 0); // 左端を基準にスケール
         const hpBarMat = new THREE.MeshBasicMaterial({ color: 0x00ff00, side: THREE.DoubleSide });
         this.hpBar = new THREE.Mesh(hpBarGeo, hpBarMat);
-        this.hpBar.position.y = 2.5;
+        this.hpBar.position.set(-0.5, 2.5, 0);
         group.add(this.hpBar);
         
         group.position.copy(pos);
@@ -1165,6 +1342,25 @@
       
       update(delta) {
         this.attackCooldown -= delta;
+
+        // ★地形追従（傾斜での浮き・沈み解消）★
+        this.mesh.position.y = getTerrainHeight(this.mesh.position.x, this.mesh.position.z);
+        
+        // ★脚の歩行アニメーション（チェイス時スイング、停止時は減衰）★
+        if (this.legPivots) {
+          const moving = (this.state === 'chase');
+          this.walkPhase = (this.walkPhase || 0) + delta * (moving ? 10 : 0);
+          const swing = moving ? Math.sin(this.walkPhase) * 0.55 : 0;
+          this.legPivots[0].rotation.x += (swing - this.legPivots[0].rotation.x) * 0.3;
+          this.legPivots[1].rotation.x += (-swing - this.legPivots[1].rotation.x) * 0.3;
+        }
+        
+        // ★腕のスイング（脚と逆位相・微動）★
+        if (this.enemyArms) {
+          const armSwing = (this.state === 'chase') ? Math.sin(this.walkPhase || 0) * 0.3 : 0;
+          this.enemyArms[0].rotation.x += ((0.3 + armSwing) - this.enemyArms[0].rotation.x) * 0.25;
+          this.enemyArms[1].rotation.x += ((0.3 - armSwing) - this.enemyArms[1].rotation.x) * 0.25;
+        }
         const d = this.mesh.position.distanceTo(playerGroup.position);
         
         if (this.hpBar) {
